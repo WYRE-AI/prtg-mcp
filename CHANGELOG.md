@@ -6,6 +6,11 @@ Per-version release notes for tagged releases are published on the [GitHub Relea
 
 ## [Unreleased]
 
+### Changed
+
+- The tool-input element-limit error reports the maximum combined count of array items
+  and object keys and tells clients to remove some before retrying.
+
 ### Fixed
 
 - **The HTTP transport no longer exits on a malformed request (WYREAI-741).** The request

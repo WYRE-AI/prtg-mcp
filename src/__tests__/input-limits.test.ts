@@ -46,9 +46,18 @@ describe('countToolInputElements', () => {
     expect(toolInputTooLarge(undefined)).toBe(false);
   });
 
+  it('counts string-valued object keys regardless of string length', () => {
+    const args = Object.fromEntries(
+      Array.from({ length: MAX_TOOL_INPUT_ELEMENTS + 1 }, (_, index) => [`key${index}`, '']),
+    );
+    expect(toolInputTooLarge(args)).toBe(true);
+    delete args.key0;
+    expect(toolInputTooLarge(args)).toBe(false);
+  });
+
   it('builds the McpServer-compatible error result', () => {
     expect(toolInputTooLargeResult()).toEqual({
-      content: [{ type: 'text', text: 'Tool input has more than 10000 values. Send fewer or shorter values.' }],
+      content: [{ type: 'text', text: 'Tool input has more than 10000 array items and object keys combined. Remove some array items or object keys and retry.' }],
       isError: true,
     });
   });
@@ -195,7 +204,7 @@ describe('HTTP request limits', () => {
     expect(res.status).toBe(200);
     const result = JSON.parse(res.body).result;
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('more than 10000 values. Send fewer or shorter values.');
+    expect(result.content[0].text).toContain('more than 10000 array items and object keys combined. Remove some array items or object keys and retry.');
     expect(result.content[0].text).not.toContain('prtg_list_groups');
     expect(dispatch).not.toHaveBeenCalled();
   });
