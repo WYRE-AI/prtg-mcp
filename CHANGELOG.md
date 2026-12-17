@@ -8,6 +8,7 @@ Per-version release notes for tagged releases are published on the [GitHub Relea
 
 ### Security
 
+- Published GHCR container images are now signed keyless with Sigstore Cosign by digest on release (reusable release workflow `4c8ca03`); see README for `cosign verify` instructions.
 - Bump vite to 7.3.8 (via vitest ^3.2.4) to fix CVE-2026-140097 / GHSA-p4f5-76q4-ffq7 in the dev server (WYREAI-2194).
 
 ### Changed
