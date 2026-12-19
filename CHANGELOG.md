@@ -13,6 +13,7 @@ Per-version release notes for tagged releases are published on the [GitHub Relea
 
 ### Changed
 
+- The oversized tool input error changed from `Tool input exceeds the maximum of 10000 elements` to `Tool input has more than 10000 values. Send fewer or shorter values.`
 - **Node.js 22 is now the minimum supported version, and the Docker image runs on Node.js 26.** `engines.node` moves from `>=20.0.0` to `>=22.0.0`, both Dockerfile stages move from `node:20-alpine` to `node:26-alpine`, and CI now tests on Node 22.x and 26.x instead of 20.x and 22.x. Node 20 is no longer supported.
 
 ### Fixed
