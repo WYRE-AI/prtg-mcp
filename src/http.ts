@@ -1,8 +1,9 @@
-import { createServer as createHttpServer, type Server } from 'node:http';
+import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createServer } from './server.js';
 import { runWithCredentials } from './client.js';
 import { logger } from './utils/logger.js';
+import { MAX_REQUEST_BODY_BYTES } from './input-limits.js';
 import { verifyS2sHeader, S2S_HEADER } from './s2s-verify.js';
 
 /**
@@ -125,7 +126,7 @@ function resolveBindHost(insecureDev: boolean, env: NodeJS.ProcessEnv = process.
  * @throws Rejects with the bind error (for example EADDRINUSE or EACCES) if
  *   the port cannot be bound.
  */
-export async function startHttpTransport(): Promise<Server> {
+export async function startHttpTransport(): Promise<HttpServer> {
   const { secret: s2sSecret, insecureDev } = resolveS2sSecret();
   const port = parseInt(process.env.MCP_HTTP_PORT || '8080', 10);
   const host = resolveBindHost(insecureDev);
@@ -138,7 +139,9 @@ export async function startHttpTransport(): Promise<Server> {
   const isGatewayMode = process.env.AUTH_MODE === 'gateway';
 
   const httpServer = createHttpServer(async (req, res) => {
-    // Fixed base: a malformed Host header must not throw before auth.
+    // Only the path is used, so parse against a fixed base rather than the
+    // client-supplied Host header. A target that still cannot be parsed (e.g. "//")
+    // must answer 400, never throw out of the listener.
     let url: URL;
     try {
       url = new URL(req.url || '/', 'http://localhost');
@@ -186,6 +189,20 @@ export async function startHttpTransport(): Promise<Server> {
       if (!res.writableEnded) res.end(JSON.stringify({ error: 'Internal server error' }));
     };
 
+    // Body cap runs only after S2S passes so unauthenticated callers still get 401.
+    const contentLength = Number(req.headers['content-length']);
+    if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BODY_BYTES) {
+      res.writeHead(413, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          error: { code: -32600, message: `Request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes` },
+          id: null,
+        })
+      );
+      return;
+    }
+
     const handle = async () => {
       // SECURITY-CRITICAL invariant: this transport MUST stay stateless
       // (sessionIdGenerator: undefined + enableJsonResponse: true).
@@ -199,6 +216,7 @@ export async function startHttpTransport(): Promise<Server> {
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
+        maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
       });
       res.on('close', () => {
         transport.close();
@@ -233,21 +251,24 @@ export async function startHttpTransport(): Promise<Server> {
     await handle().catch(fail);
   });
 
-  await new Promise<void>((resolve, reject) => {
+  await new Promise<HttpServer>((resolve, reject) => {
     httpServer.once('error', reject);
     httpServer.listen(port, host, () => {
       httpServer.off('error', reject);
       logger.info(`HTTP streaming server listening on ${host}:${port}`);
-      resolve();
+      resolve(httpServer);
     });
   });
 
   return httpServer;
 }
 
-// Vitest imports this module to call startHttpTransport. Skip the CLI
-// entrypoint there. `node dist/http.js` still starts HTTP or falls through
-// to stdio, matching the previous module-load behavior.
+export async function startHttpServer(): Promise<HttpServer> {
+  return startHttpTransport();
+}
+
+// Entry point. Vitest imports this module to call startHttpTransport. Skip the
+// CLI entrypoint there. `node dist/http.js` still starts HTTP or stdio.
 if (process.env.VITEST !== 'true') {
   const transport = process.env.MCP_TRANSPORT;
   if (transport === 'http') {
