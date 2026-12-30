@@ -54,7 +54,7 @@ describe('countToolInputElements', () => {
   });
 });
 
-const S2S_SECRET = 'limits-test-secret-91ac';
+const S2S_SECRET = 'limits-test-secret-91ac-for-http-signing';
 const servers: Server[] = [];
 
 function s2s(): string {
