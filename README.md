@@ -2,6 +2,26 @@
 
 MCP server for [Paessler PRTG](https://www.paessler.com/prtg)'s REST API v2 - device/sensor status, monitoring data (channel measurement history), and alerts (sensors in an alarm state) across a PRTG network/infrastructure monitoring instance - for AI assistants and the WYRE Conduit gateway.
 
+## Deployment models
+
+### Behind Conduit (supported)
+
+Conduit runs `prtg-mcp` as a container sidecar and calls it through the Conduit gateway. The gateway signs every `/mcp` request with `X-Gateway-S2S`. Behind Conduit, `CONDUIT_S2S_SECRET` is the per-vendor key Conduit issues, not a shared master secret. This is the supported production path.
+
+### Self-hosted Node container (supported, with S2S)
+
+Set `MCP_TRANSPORT=http` and provision `CONDUIT_S2S_SECRET` on the server and the signer. Use `AUTH_MODE=env` (default) with `PRTG_API_KEY` and `PRTG_BASE_URL`, or `AUTH_MODE=gateway` for per-request credentials. Every `/mcp` request must carry a valid `X-Gateway-S2S` header signed with `CONDUIT_S2S_SECRET`. Missing or invalid signatures return 401. Use `/health` for a health check (no credentials required).
+
+HTTP startup requires a `CONDUIT_S2S_SECRET` of at least 32 characters after trimming whitespace. For local development only, `MCP_ALLOW_INSECURE_DEV=1` allows an empty secret and forces the listener to `127.0.0.1`.
+
+### Self-hosted Cloudflare Worker
+
+Not supported. This repo does not ship a Cloudflare Workers entry.
+
+### Durable Objects
+
+This repo does not ship a Durable Object entry.
+
 ## Authentication
 
 PRTG authenticates with a static **Bearer API key**, generated in the PRTG web UI under **Account Settings -> My Account -> API Keys**. No admin approval is required to generate one - any PRTG user can create a key for themselves. Unlike most connectors in this fleet, PRTG has no fixed hosted API endpoint: this connector supports self-hosted PRTG Network Monitor at its own base URL (PRTG Hosted Monitor does not provide API v2 yet; see below), so it requires **both** an API key and a base URL. The key is sent as `Authorization: Bearer <key>` to `<base URL>/api/v2/...`. In gateway mode both arrive per-request via the `X-PRTG-Api-Key` and `X-PRTG-Base-URL` headers; in local/stdio mode they're read once from `PRTG_API_KEY` and `PRTG_BASE_URL`.
@@ -27,13 +47,14 @@ This connector was built directly against PRTG's official, current OpenAPI v2 sp
 | `PRTG_API_KEY` | Bearer API key issued by the PRTG web UI. |
 | `PRTG_BASE_URL` | Base URL of the **PRTG Application Server** (which serves API v2), e.g. `https://prtg.example.com:1616`. Not the classic web interface URL - see *Base URL (on-premises)* above. |
 | `MCP_TRANSPORT` | `stdio` (default) or `http`. |
-| `AUTH_MODE` | `env` (default, reads the vars above) or `gateway` (credentials arrive per-request via the `X-PRTG-Api-Key` / `X-PRTG-Base-URL` headers, injected by the Conduit gateway). |
-| `CONDUIT_S2S_SECRET` | When set, the HTTP transport requires a valid `X-Gateway-S2S` header (Conduit sidecar auth) on every `/mcp` request. |
+| `AUTH_MODE` | `env` (default, reads the vars above) or `gateway` (credentials arrive per-request via the `X-PRTG-Api-Key` / `X-PRTG-Base-URL` headers, injected by the Conduit gateway). An unset or empty value selects `env`. Other values prevent HTTP startup. |
+| `CONDUIT_S2S_SECRET` | Required for HTTP signing and verification. Known placeholders and non-empty secrets shorter than 32 characters after trimming always prevent startup. |
+| `MCP_ALLOW_INSECURE_DEV` | Set to `1` only for local development without a secret. This disables signature checks and overrides `MCP_HTTP_HOST` with `127.0.0.1`. With a real secret, signature checks remain mandatory. |
 | `LOG_LEVEL` | `debug` \| `info` (default) \| `warn` \| `error`. |
 
 ## Request limits
 
-- HTTP request bodies are capped at 256 KiB (262144 bytes). After the `X-Gateway-S2S` check passes, a `Content-Length` above the cap returns 413 with a JSON-RPC error; bodies without `Content-Length` (e.g. chunked) are capped by the MCP SDK transport, which also returns 413. Oversized tool input returns the fixed error `Tool input exceeds the maximum of 10000 elements`. Unauthenticated requests still get 401 first.
+- HTTP request bodies are capped at 256 KiB (262144 bytes). After the `X-Gateway-S2S` check passes, a `Content-Length` above the cap returns 413 with a JSON-RPC error; bodies without `Content-Length` (e.g. chunked) are capped by the MCP SDK transport, which also returns 413. Oversized tool input returns the fixed error `Tool input exceeds the maximum of 10000 elements`. Missing or invalid signatures return 401 before the body size check.
 - `tools/call` arguments are capped at 10,000 elements (every array item and object key at any depth). Larger inputs return an `isError` tool result and are never dispatched.
 
 These limits address CVE-2026-111768 / GHSA-46jr-4wx8-v453 (memory exhaustion during validation) and GHSA-f897-62hf-6gxq (no request body / batch cap).
@@ -85,7 +106,7 @@ A few of the 15 implemented endpoints (`GET /devices`, `/groups`, `/probes`, `/s
 
 **Hard-excluded (user/API-key/session/license administration - identity and credential management, not device/sensor/alert data) - never implemented:** `GET/POST/PATCH /users*`, `/experimental/users*`, `/usergroups*`, `/experimental/usergroups*`, `/users/api-keys/find`, `/users/{id}/api-keys`, `DELETE /users/api-keys/{id}`, `POST/GET/DELETE /session` (login/renew/logout), `POST /users/request-password`, `/users/reset-password`, `GET /experimental/license`.
 
-**Hard-excluded (object schema/generic-CRUD/settings/AI-feature/misc administration) - out of scope, never implemented:** `GET/POST/PATCH /schemas/{kind}`, `/experimental/schemas/*`, `GET /experimental/objects`, `/objects`, `/objects/count`, `/libraries`, `/lookup-definitions*`, `/setting-lookups/{name}`, `/settings/public`, `/health` (unauthenticated liveness only - `prtg_get_version` is this connector's authenticated sanity check instead), `/devices/icons`, `/experimental/feature-toggles`, `/experimental/featureflags`, `/experimental/ai/analyze`, `/experimental/ai/status`, `/experimental/timeseries/{id}`, `/experimental/timeseries/{id}/{type}`, `/channels` (list) and `/channels/data` (both deprecated in favor of the implemented `GET /channels/{id}`, itself not deprecated), `/channels/{id}/overview`, `/devices/{id}/overview`, `/groups/{id}/overview`, `/probes/{id}/overview`, `/sensors/{id}/overview` (all deprecated in favor of the implemented non-overview `GET .../{id}` equivalents).
+**Hard-excluded (object schema/generic-CRUD/settings/AI-feature/misc administration) - out of scope, never implemented:** `GET/POST/PATCH /schemas/{kind}`, `/experimental/schemas/*`, `GET /experimental/objects`, `/objects`, `/objects/count`, `/libraries`, `/lookup-definitions*`, `/setting-lookups/{name}`, `/settings/public`, `/health` (health check (no credentials required) - `prtg_get_version` is this connector's authenticated sanity check instead), `/devices/icons`, `/experimental/feature-toggles`, `/experimental/featureflags`, `/experimental/ai/analyze`, `/experimental/ai/status`, `/experimental/timeseries/{id}`, `/experimental/timeseries/{id}/{type}`, `/channels` (list) and `/channels/data` (both deprecated in favor of the implemented `GET /channels/{id}`, itself not deprecated), `/channels/{id}/overview`, `/devices/{id}/overview`, `/groups/{id}/overview`, `/probes/{id}/overview`, `/sensors/{id}/overview` (all deprecated in favor of the implemented non-overview `GET .../{id}` equivalents).
 
 They can be added as a follow-up if there's demand, after a deliberate scope decision - not by default.
 
@@ -102,7 +123,7 @@ npm run lint   # tsc --noEmit
 
 ```bash
 docker build -t prtg-mcp .
-docker run -p 8080:8080 -e PRTG_API_KEY=... -e PRTG_BASE_URL=https://prtg.example.com:1616 prtg-mcp
+docker run -p 8080:8080 -e AUTH_MODE=env -e CONDUIT_S2S_SECRET -e PRTG_API_KEY=... -e PRTG_BASE_URL=https://prtg.example.com:1616 prtg-mcp
 ```
 
 ## Verifying the image
